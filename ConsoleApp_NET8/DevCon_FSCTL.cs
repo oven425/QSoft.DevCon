@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace ConsoleApp_NET8
@@ -81,22 +82,31 @@ namespace ConsoleApp_NET8
         public static void ENUM_USN_DATA(this SafeFileHandle src)
         {
             ulong nextfrn = 0;
-            
+            List<Usn> rrs = [];
+
+            string tempfile = "test.json";
+            if (File.Exists(tempfile))
+            {
+                using var ff = File.OpenRead(tempfile);
+                rrs = JsonSerializer.Deserialize<List<Usn>>(ff) ?? [];
+                Build(rrs);
+                return;
+            }
+
             var med = new MFT_ENUM_DATA_V0
             {
                 StartFileReferenceNumber = nextfrn,
                 HighUsn = long.MaxValue
             };
-            var buf = new byte[1024*1024];
-            List<(ulong self, ulong parent, string name)> rrs = [];
-            while(true)
+            var buf = new byte[1024 * 1024];
+            while (true)
             {
                 var meds = MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref med, 1));
                 Array.Clear(buf);
-                Span<byte> buffer = buf.AsSpan();
+                var buffer = buf.AsSpan();
                 var hr = DeviceIoControl(src, FSCTL_ENUM_USN_DATA, meds, (uint)Marshal.SizeOf<MFT_ENUM_DATA_V0>(), buffer, (uint)buffer.Length, out var bytesReturned, IntPtr.Zero);
                 var err = Marshal.GetLastWin32Error();
-                if(!hr)
+                if (!hr)
                 {
                     break;
                 }
@@ -110,31 +120,51 @@ namespace ConsoleApp_NET8
                         var v2 = MemoryMarshal.AsRef<USN_RECORD_V2>(buffer);
                         var ss = buffer.Slice(v2.FileNameOffset, v2.FileNameLength);
                         var filename = MemoryMarshal.Cast<byte, char>(ss).ToString();
-                        rrs.Add((v2.FileReferenceNumber, v2.ParentFileReferenceNumber, filename));
+                        rrs.Add(new(v2.FileReferenceNumber, v2.ParentFileReferenceNumber, filename, v2.FileAttributes));
                         buffer = buffer[(int)v2.RecordLength..];
                     }
 
                 }
             }
+            using var ff1 = File.OpenWrite(tempfile);
+            JsonSerializer.Serialize(ff1, rrs);
+            Build(rrs);
+        }
 
-            var selfdic = rrs.ToDictionary(x => x.self);
+        record Usn(ulong Self, ulong Parent, string Name, FileAttributes Attr);
+
+        static void Build(List<Usn> datas)
+        {
+            var builddic = new Dictionary<ulong, string>();
+            var selfdic = datas.ToDictionary(x => x.Self);
             Stack<string> sss = [];
-            foreach(var (self, parent, name) in rrs)
+            foreach (var oo in datas)
             {
                 sss.Clear();
-                var usn_parent = parent;
-                sss.Push(name);
+                var usn_parent = oo.Parent;
+                if (builddic.TryGetValue(usn_parent, out var b))
+                {
+                    var fullname1 = $"{b}\\{oo.Name}";
+                    if ((oo.Attr & FileAttributes.Directory) != 0)
+                    {
+                        builddic[oo.Self] = fullname1;
+                    }
+                    //System.Diagnostics.Trace.WriteLine(fullname1);
+                    continue;
+                }
+                
+                sss.Push(oo.Name);
                 while (true)
                 {
                     
                     if (selfdic.TryGetValue(usn_parent, out var selfnode))
                     {
-                        sss.Push(selfnode.name);
-                        if(selfnode.self == selfnode.parent)
+                        sss.Push(selfnode.Name);
+                        if (selfnode.Self == selfnode.Parent)
                         {
                             break;
                         }
-                        usn_parent = selfnode.parent;
+                        usn_parent = selfnode.Parent;
                     }
                     else
                     {
@@ -143,10 +173,12 @@ namespace ConsoleApp_NET8
                 }
                 
                 var fullname = $"C:\\{string.Join("\\", [.. sss])}";
-                System.Diagnostics.Trace.WriteLine(fullname);
+                //System.Diagnostics.Trace.WriteLine(fullname);
+                if ((oo.Attr & FileAttributes.Directory) != 0)
+                {
+                    builddic[oo.Self] = fullname;
+                }
             }
-
-
         }
 
         struct USN_RECORD_V2
